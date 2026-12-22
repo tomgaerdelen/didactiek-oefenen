@@ -7,37 +7,74 @@ const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '
 const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1));[a[i], a[j]] = [a[j], a[i]]; } return a; };
 const DAY = 864e5, INTERVALS = [0, 1, 3, 7, 14, 30];
 const app = $('#app');
-let C = null, S = null, K = '', IDX = null, tick = null;
+let C = null, S = null, IDX = null, tick = null;
 
 /* ---------- laden & opslaan ---------- */
+const KINDS = ['lessons', 'cards', 'q', 'cases', 'open', 'openS'];
+const keyOf = id => 'didactiek:' + id;
+function readStore(id) {
+  let o; try { o = JSON.parse(localStorage.getItem(keyOf(id)) || '{}'); } catch (e) { o = {}; }
+  for (const k of KINDS) o[k] = o[k] || {};
+  o.tests = o.tests || []; return o;
+}
+/* Een cursus met 'parts' (de mix) is virtueel: ze bundelt de hoofdstukken van andere cursussen met een uniek nummer. */
+function buildChapters(c) {
+  const own = c.chapters.slice().sort((a, b) => a.n - b.n).map(ch => ({ ...ch, part: c.id, on: ch.n }));
+  if (!c.parts) return own;
+  own.forEach(ch => { ch.n = 9000 + ch.on; });
+  return own.concat(...c.parts.map((pid, i) => (window.COURSES[pid].chapters.slice().sort((a, b) => a.n - b.n))
+    .map(ch => ({ ...ch, n: (i + 1) * 100 + ch.n, part: pid, on: ch.n, pn: i + 1 }))));
+}
 function loadCourse(id) {
   if (C && C.id === id) return true;
   const c = (window.COURSES || {})[id];
   if (!c || !c.chapters || !c.chapters.length) return false;
-  C = c; C.chapters.sort((a, b) => a.n - b.n);
-  IDX = { q: {}, card: {}, case: {}, ch: {} };
+  C = { ...c, chapters: buildChapters(c) };
+  IDX = { q: {}, card: {}, case: {}, open: {}, ch: {}, home: {} };
   C.chapters.forEach(ch => {
+    const reg = (kind, o) => { o.ch = ch.n; IDX[kind][o.id] = o; IDX.home[o.id] = ch.part; };
     IDX.ch[ch.n] = ch;
-    (ch.lesson || []).forEach(s => { if (s.check) { s.check.ch = ch.n; s.check.src = 'les'; IDX.q[s.check.id] = s.check; } });
-    (ch.questions || []).forEach(q => { q.ch = ch.n; IDX.q[q.id] = q; });
-    (ch.cards || []).forEach(c => { c.ch = ch.n; IDX.card[c.id] = c; });
+    (ch.lesson || []).forEach(s => { if (s.check) { s.check.src = 'les'; reg('q', s.check); } });
+    (ch.questions || []).forEach(q => reg('q', q));
+    (ch.cards || []).forEach(k => reg('card', k));
+    (ch.open || []).forEach(o => reg('open', o));
     (ch.cases || []).forEach(cs => {
-      cs.ch = ch.n; IDX.case[cs.id] = cs;
-      (cs.qs || []).forEach(q => { q.ch = ch.n; q.caseId = cs.id; q.scenario = cs.scenario; q.src = 'case'; IDX.q[q.id] = q; });
+      reg('case', cs);
+      (cs.qs || []).forEach(q => { q.caseId = cs.id; q.scenario = cs.scenario; q.src = 'case'; reg('q', q); });
+      if (cs.open) { cs.open.caseId = cs.id; cs.open.scenario = cs.scenario; reg('open', cs.open); }
     });
   });
-  K = 'didactiek:' + id;
-  try { S = JSON.parse(localStorage.getItem(K) || '{}'); } catch (e) { S = {}; }
-  for (const k of ['lessons', 'cards', 'q', 'cases', 'open']) S[k] = S[k] || {};
-  S.tests = S.tests || [];
+  S = readStore(id);
+  // De mix toont en bewaart voortgang in de cursus waar een vraag thuishoort.
+  if (C.parts) C.parts.forEach(p => { const o = readStore(p); KINDS.slice(1).forEach(k => Object.assign(S[k], o[k])); });
   return true;
 }
-const save = () => { try { localStorage.setItem(K, JSON.stringify(S)); } catch (e) { } };
+function save() {
+  const put = (id, o) => { try { localStorage.setItem(keyOf(id), JSON.stringify(o)); } catch (e) { } };
+  if (!C.parts) return put(C.id, S);
+  const out = {}; C.parts.forEach(p => { out[p] = readStore(p); });
+  const own = { lessons: S.lessons, tests: S.tests };
+  KINDS.slice(1).forEach(k => { own[k] = {}; Object.entries(S[k]).forEach(([id, v]) => { const h = IDX.home[id]; if (h) (out[h] || own)[k][id] = v; }); });
+  Object.entries(out).forEach(([p, o]) => put(p, o)); put(C.id, own);
+}
 const allQ = () => Object.values(IDX.q);
 const chQ = n => allQ().filter(q => q.ch === n);
 const chCards = n => Object.values(IDX.card).filter(c => c.ch === n);
 const chCases = n => Object.values(IDX.case).filter(c => c.ch === n);
-const chLabel = n => (IDX.ch[n].short || ('H' + n));
+const chOpen = n => Object.values(IDX.open).filter(o => o.ch === n && !o.caseId);
+/* labels: "D2 · H3 · " in de mix, "H3 · " in een deel, niets bij integratie */
+const pre = ch => (ch.pn ? 'D' + ch.pn + ' · ' : '') + (ch.integ ? '' : 'H' + ch.on + ' · ');
+const chLabel = n => { const ch = IDX.ch[n]; return ch.integ ? (ch.pn ? 'D' + ch.pn + ' · ' : '') + ch.short : pre(ch).slice(0, -3); };
+const chName = ch => ch.integ ? ch.title : `Hoofdstuk ${ch.on}: ${ch.title}`;
+/* groepen om uit te kiezen: hoofdstukken in een deel, delen in de mix */
+function groups() {
+  if (!C.parts) return C.chapters.map(ch => ({ sel: String(ch.n), icon: ch.icon || '📘', title: pre(ch) + ch.title, short: chLabel(ch.n), chs: [ch.n], ch }));
+  const own = C.chapters.filter(ch => ch.part === C.id);
+  return [{ sel: 'samen', icon: '🌐', title: 'Over de drie delen heen', short: 'Alle delen', chs: own.map(ch => ch.n) }]
+    .concat(C.parts.map((p, i) => { const l = window.COURSE_LIST.find(x => x.id === p); return { sel: p, icon: l.icon, title: l.title, short: 'Deel ' + (i + 1), chs: C.chapters.filter(ch => ch.part === p).map(ch => ch.n) }; }));
+}
+const groupOf = sel => groups().find(g => g.sel === String(sel));
+const inG = (list, g) => list.filter(x => g.chs.includes(x.ch));
 const base = () => '#/' + C.id;
 
 function rec(id, ok) {
@@ -55,16 +92,18 @@ function stats(n) {
   const qm = qs.filter(q => mastered(q.id)).length, ck = cs.filter(known).length, cd = cases.filter(c => S.cases[c.id] && S.cases[c.id].done).length;
   const qf = qs.length ? qm / qs.length : 1, cf = cs.length ? ck / cs.length : 1;
   const best = Math.max(0, ...S.tests.filter(t => t.scope && t.scope.length === 1 && t.scope[0] === n).map(t => t.pct));
-  return { les, qm, qn: qs.length, ck, cn: cs.length, cd, cases: cases.length, qf, cf, best, pct: Math.round(100 * (0.2 * (les ? 1 : 0) + 0.45 * qf + 0.35 * cf)) };
+  const op = chOpen(n), od = op.filter(o => S.openS[o.id]).length;
+  return { les, od, on: op.length, qm, qn: qs.length, ck, cn: cs.length, cd, cases: cases.length, qf, cf, best, pct: Math.round(100 * (0.2 * (les ? 1 : 0) + 0.45 * qf + 0.35 * cf)) };
 }
 function nextStep() {
   for (const ch of C.chapters) {
     const s = stats(ch.n), n = ch.n;
-    if (!s.les && (ch.lesson || []).length) return { n, k: 'les', t: `Lees hoofdstuk ${n}: ${ch.title}`, h: `${base()}/les/${n}/0` };
-    if (s.cn && s.cf < .8) return { n, k: 'kaarten', t: `Flashcards hoofdstuk ${n}`, h: `${base()}/kaarten/${n}` };
-    if (s.qn && s.qf < .7) return { n, k: 'oefen', t: `Oefenvragen hoofdstuk ${n}`, h: `${base()}/oefen/${n}` };
+    if (!s.les && (ch.lesson || []).length) return { n, k: 'les', t: `Lees: ${chName(ch)}`, h: `${base()}/les/${n}/0` };
+    if (s.cn && s.cf < .8) return { n, k: 'kaarten', t: `Flashcards: ${chName(ch)}`, h: `${base()}/kaarten/${n}` };
+    if (s.qn && s.qf < .7) return { n, k: 'oefen', t: `Oefenvragen: ${chName(ch)}`, h: `${base()}/oefen/${n}` };
     if (s.cases && s.cd < s.cases) { const c = chCases(n).find(c => !(S.cases[c.id] && S.cases[c.id].done)); return { n, k: 'case', t: `Casus: ${c.title}`, h: `${base()}/case/${c.id}` }; }
-    if (s.best < 70 && s.qn >= 6) return { n, k: 'toets', t: `Hoofdstuktoets ${n}`, h: `${base()}/toets/${n}` };
+    if (s.od < s.on) return { n, k: 'open', t: `Open vragen: ${chName(ch)}`, h: `${base()}/open/${n}` };
+    if (s.best < 70 && s.qn >= 6) return { n, k: 'toets', t: `Toets: ${chName(ch)}`, h: `${base()}/toets/${n}` };
   }
   return { k: 'sim', t: 'Doe een examensimulatie', h: `${base()}/toets` };
 }
@@ -85,6 +124,7 @@ function isAnswered(q, a) {
   if (q.type === 'mc') return a != null;
   if (q.type === 'multi') return Array.isArray(a) && a.length > 0;
   if (q.type === 'classify') return Array.isArray(a) && a.every(v => v != null);
+  if (q.type === 'open') return !!(a && a.trim());
   return true;
 }
 const hint = q => ({ mc: 'Kies één antwoord.', multi: 'Meerdere antwoorden zijn juist. Kies er alle juiste.', classify: 'Deel elk onderdeel in bij de juiste categorie.', order: 'Zet in de juiste volgorde met de pijltjes.' }[q.type]);
@@ -92,6 +132,11 @@ const hint = q => ({ mc: 'Kies één antwoord.', multi: 'Meerdere antwoorden zij
 /* ---------- vragen: tekenen ---------- */
 function renderQ(host, q, o = {}) {
   const st = { ans: o.ans ?? null, locked: !!o.locked };
+  if (q.type === 'open') {
+    host.innerHTML = `<div class="qtext">${q.o.prompt}</div><textarea placeholder="Typ hier je antwoord…">${esc(st.ans || '')}</textarea>`;
+    $('textarea', host).oninput = e => { st.ans = e.target.value; o.onChange && o.onChange(st.ans); };
+    return { st, getAns: () => st.ans, answered: () => isAnswered(q, st.ans), lock() { } };
+  }
   const perm = (q.type === 'mc' || q.type === 'multi') ? shuffle(q.opts.map((_, i) => i)) : null;
   if (q.type === 'order' && !st.ans) {
     let p; do { p = shuffle(q.items.map((_, i) => i)); } while (q.items.length > 1 && p.every((v, i) => v === i)); st.ans = p;
@@ -166,6 +211,61 @@ function fbHTML(q, a) {
   return `<div class="fb ${cls}"><div class="h">${head}</div>${h}</div>`;
 }
 
+/* ---------- open vragen: nakijken ---------- */
+const norm = t => String(t).replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[’‘`]/g, "'").replace(/\s+/g, ' ');
+const plain = h => String(h).replace(/<\/(p|li|h\d|tr)>/g, '\n').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ').replace(/\n{2,}/g, '\n').trim();
+// k = trefwoorden: "a|b && c|d" → minstens één uit elke groep
+const hits = (k, t) => k.split('&&').every(g => new RegExp(g.trim(), 'i').test(t));
+const critObj = c => typeof c === 'string' ? { t: c } : c;
+const openKey = o => o.caseId || o.id;
+const isGap = t => t.trim().split(/\s+/).filter(Boolean).length < 8;
+function autoCheck(o, text) {
+  const t = norm(text), short = isGap(text);
+  return o.criteria.map(critObj).map(c => ({ ...c, hit: !short && !!c.k && hits(c.k, t) }));
+}
+function aiPrompt(o, text) {
+  return `Je bent docent didactiek in een Vlaamse lerarenopleiding (cursus Algemene Didactische Competenties). Verbeter mijn antwoord op een open oefenvraag.
+
+${o.scenario ? 'CASUS:\n' + plain(o.scenario) + '\n\n' : ''}VRAAG:
+${plain(o.prompt)}
+
+CRITERIA:
+${o.criteria.map((c, i) => `${i + 1}. ${critObj(c).t}`).join('\n')}
+
+VOORBEELDANTWOORD (een ander goed antwoord mag ook):
+${plain(o.model)}
+
+MIJN ANTWOORD:
+${text.trim() || '(leeg)'}
+
+Geef in het Nederlands: 1) per criterium: voldaan, deels of niet, met een citaat uit mijn antwoord; 2) begrippen die ik fout gebruik; 3) een score op 10; 4) één concrete volgende stap. Schrijf mijn antwoord niet volledig opnieuw.`;
+}
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); return true; } catch (e) { }
+  const ta = document.createElement('textarea'); ta.value = t; ta.style.cssText = 'position:fixed;top:0;opacity:0'; document.body.appendChild(ta); ta.select();
+  let ok = false; try { ok = document.execCommand('copy'); } catch (e) { } ta.remove(); return ok;
+}
+/* Tekent de nakijk-uitslag. onScore(score 0..1) bij elke wijziging. */
+function reviewOpen(host, o, text, onScore) {
+  const res = autoCheck(o, text), empty = !text.trim(), short = isGap(text), id = 'c' + o.id;
+  const upd = () => {
+    const n = $$('input[data-c]', host).filter(c => c.checked).length, sc = n / res.length;
+    const b = $('.oscore', host); b.className = 'fb oscore ' + (sc >= .8 ? 'ok' : sc >= .4 ? 'part' : 'bad');
+    $('.h', b).textContent = `${n} van ${res.length} criteria`;
+    $$('.crit', host).forEach(l => l.classList.toggle('on', $('input', l).checked));
+    onScore(sc);
+  };
+  host.innerHTML = `<div class="fb oscore"><div class="h"></div><p>${empty ? 'Je schreef nog niets. Probeer het eerst zelf: ophalen werkt beter dan lezen.' : short ? 'Je antwoord is erg kort. Schrijf volledige zinnen, dan kan ik meer herkennen.' : 'Dit is een voorstel op basis van trefwoorden. De site begrijpt je tekst niet echt: ze ziet niet of je redenering klopt. <b>Pas de vinkjes aan</b> waar dat nodig is.'}</p></div>
+    ${res.map((c, i) => `<label class="crit"><input type="checkbox" data-c="${i}" id="${id}-${i}" ${c.hit ? 'checked' : ''}><span><b>${c.t}</b>${c.tip ? `<span class="tip">💡 ${c.tip}</span>` : ''}</span></label>`).join('')}
+    <details class="model" ${empty ? '' : 'open'}><summary><b>Voorbeeldantwoord</b></summary><p>${o.model}</p>${o.ref ? `<p class="ref">📖 Zie cursus ${o.ref}</p>` : ''}</details>
+    <div class="box key"><span class="t">Grondiger laten verbeteren</span><p>Kopieer vraag, criteria en je antwoord en plak alles in een AI-chat. Je krijgt dan commentaar op je redenering. Controleer die altijd met de cursus.</p>
+    <div class="row"><button type="button" class="btn sm" data-ai>📋 Kopieer voor AI</button><a class="btn sm" href="https://claude.ai/new" target="_blank" rel="noopener">Open Claude</a><a class="btn sm" href="https://chatgpt.com/" target="_blank" rel="noopener">Open ChatGPT</a></div></div>`;
+  $$('input[data-c]', host).forEach(c => c.onchange = upd);
+  $('[data-ai]', host).onclick = async e => { const b = e.currentTarget; b.textContent = await copyText(aiPrompt(o, text)) ? '✅ Gekopieerd, plak in de chat' : '⚠️ Kopiëren lukte niet'; };
+  upd();
+}
+function saveOpen(o, score) { S.openS[o.id] = { s: score, t: Date.now() }; save(); }
+
 /* ---------- sessie: oefenen / cases ---------- */
 function crumbs(parts) { return `<div class="crumbs">${parts.map(p => p[1] ? `<a href="${p[1]}">${p[0]}</a>` : p[0]).join(' › ')}</div>`; }
 
@@ -179,9 +279,9 @@ function runPractice(cfg) {
       <div class="row"><div class="bar sp"><i style="width:${Math.round(100 * step / total)}%"></i></div><span class="sub" style="margin:0">${step} / ${total}</span></div>
       <div class="card" style="margin-top:1rem">
         ${(it.scenario || (q && q.scenario)) ? `<div class="scen">${it.scenario || q.scenario}</div>` : ''}
-        ${q && q.ch != null && cfg.showChap ? `<span class="pill">${IDX.ch[q.ch].title}</span>` : ''}
+        ${q && q.ch != null && cfg.showChap ? `<span class="pill">${chLabel(q.ch)}</span>` : ''}${it.open && cfg.showChap ? `<span class="pill">${chLabel(it.open.ch)}</span> <span class="pill warn">open vraag</span>` : ''}
         <div id="qh"></div>
-        <div class="row" style="margin-top:1rem"><button class="btn pri" id="go" ${it.open ? '' : 'disabled'}>${it.open ? 'Toon voorbeeldantwoord' : 'Controleer'}</button></div>
+        <div class="row" style="margin-top:1rem"><button class="btn pri" id="go" ${it.open ? '' : 'disabled'}>${it.open ? 'Verbeter mijn antwoord' : 'Controleer'}</button><button class="btn" id="re" hidden>🔄 Kijk opnieuw na</button></div>
       </div>`;
     const go = $('#go'), host = $('#qh');
     if (it.open) return showOpen(it, host, go);
@@ -197,31 +297,26 @@ function runPractice(cfg) {
     };
   }
   function showOpen(it, host, go) {
-    const o = it.open, key = cfg.caseId || o.id;
-    host.innerHTML = `<div class="qtext">${o.prompt}</div><p class="sub" style="font-size:.85rem">Schrijf eerst zelf een antwoord (retrieval!). Vergelijk daarna met het voorbeeld.</p><textarea id="ta" placeholder="Typ hier je antwoord…">${esc(S.open[key] || '')}</textarea><div id="rev"></div>`;
-    $('#ta').oninput = e => { S.open[key] = e.target.value; save(); };
-    let shown = false;
+    const o = it.open, key = openKey(o);
+    host.innerHTML = `<div class="qtext">${o.prompt}</div><p class="sub" style="font-size:.85rem">Schrijf eerst zelf een antwoord in volledige zinnen. Daarna kijken we het samen na.</p><textarea id="ta" placeholder="Typ hier je antwoord…">${esc(S.open[key] || '')}</textarea><div id="rev"></div>`;
+    const ta = $('#ta'), re = $('#re'); let shown = false, score = 0;
+    ta.oninput = () => { S.open[key] = ta.value; save(); };
+    const review = () => reviewOpen($('#rev'), o, ta.value, sc => { score = sc; saveOpen(o, sc); });
+    re.onclick = () => { review(); $('#rev').scrollIntoView({ behavior: 'smooth', block: 'start' }); };
     go.onclick = () => {
-      if (shown) { queue.shift(); step++; return show(); }
-      shown = true; go.textContent = 'Afronden';
-      $('#rev').innerHTML = `<div class="model"><b>Voorbeeldantwoord</b><br>${o.model}</div><p><b>Zelfbeoordeling</b> — vink aan wat in jouw antwoord zat:</p>` +
-        o.criteria.map((c, i) => `<label class="crit"><input type="checkbox" data-c="${i}"><span>${c}</span></label>`).join('') +
-        (o.ref ? `<p class="ref sub">📖 ${o.ref}</p>` : '');
-      $$('input[data-c]').forEach(cb => cb.onchange = () => { const n = $$('input[data-c]:checked').length; it._score = n / o.criteria.length; });
-      it._score = 0;
+      if (shown) { results.push({ open: true, o, ok: score >= .7, score }); queue.shift(); step++; return show(); }
+      shown = true; re.hidden = false; go.textContent = queue.length > 1 ? 'Volgende →' : 'Afronden'; review();
     };
-    it._finish = () => results.push({ open: true, ok: (it._score || 0) >= .7, score: it._score || 0 });
-    const old = go.onclick; go.onclick = () => { if (shown) it._finish(); old(); };
   }
   function finish() {
-    const qs = results.filter(r => !r.open), op = results.find(r => r.open);
+    const qs = results.filter(r => !r.open), ops = results.filter(r => r.open), op = ops.length ? { score: ops.reduce((a, r) => a + r.score, 0) / ops.length } : null;
     const ok = qs.filter(r => r.ok).length, pct = qs.length ? Math.round(100 * ok / qs.length) : 0;
     if (cfg.onFinish) cfg.onFinish({ ok, n: qs.length, pct, open: op });
     const wrong = qs.filter(r => !r.ok);
     app.innerHTML = `${crumbs(cfg.crumbs)}<h1>${cfg.title} — klaar</h1>
-      <div class="card"><div class="stat"><div><b>${ok} / ${qs.length}</b><span>meteen juist</span></div>
-      <div><b>${pct}%</b><span>score eerste poging</span></div>${op ? `<div><b>${Math.round(op.score * 100)}%</b><span>open vraag (zelfbeoordeling)</span></div>` : ''}</div>
-      <p>${pct >= 80 ? '🎉 Sterk! Plan deze stof later opnieuw in (gespreid herhalen).' : pct >= 50 ? '👍 Goed op weg. De foute vragen komen automatisch terug in "Mijn fouten".' : '💪 Dat wordt beter na herhaling: lees de uitleg bij de foute vragen en probeer opnieuw.'}</p>
+      <div class="card"><div class="stat">${qs.length ? `<div><b>${ok} / ${qs.length}</b><span>meteen juist</span></div>
+      <div><b>${pct}%</b><span>score eerste poging</span></div>` : ''}${op ? `<div><b>${Math.round(op.score * 100)}%</b><span>criteria open ${ops.length > 1 ? 'vragen' : 'vraag'}</span></div>` : ''}</div>
+      <p>${!qs.length ? '✍️ Goed geoefend. Herschrijf een zwak antwoord morgen nog eens zonder het voorbeeld te bekijken.' : pct >= 80 ? '🎉 Sterk! Plan deze stof later opnieuw in (gespreid herhalen).' : pct >= 50 ? '👍 Goed op weg. De foute vragen komen automatisch terug in "Mijn fouten".' : '💪 Dat wordt beter na herhaling: lees de uitleg bij de foute vragen en probeer opnieuw.'}</p>
       ${wrong.length ? `<h3>Dit ging mis</h3><ul>${wrong.map(r => `<li>${r.q.q.replace(/<[^>]+>/g, '').slice(0, 140)}…</li>`).join('')}</ul>` : ''}
       <div class="row"><a class="btn pri" href="${cfg.again || location.hash}" onclick="setTimeout(()=>location.reload(),0)">Opnieuw</a><a class="btn" href="${cfg.back}">Terug</a></div></div>`;
   }
@@ -232,7 +327,7 @@ function runPractice(cfg) {
 function setNav() {
   const nav = $('#nav'); if (!C || !location.hash.startsWith('#/' + C.id)) { nav.innerHTML = ''; return; }
   const b = base(), cur = location.hash;
-  const L = [['Start', b], ['Leerpad', b + '/pad'], ['Flashcards', b + '/kaarten'], ['Oefenen', b + '/oefen'], ['Cases', b + '/cases'], ['Toets', b + '/toets'], ['Begrippen', b + '/begrippen']];
+  const L = [['Start', b], ...(C.parts ? [] : [['Leerpad', b + '/pad']]), ['Flashcards', b + '/kaarten'], ['Oefenen', b + '/oefen'], ['Open vragen', b + '/open'], ['Cases', b + '/cases'], ['Toets', b + '/toets'], ['Begrippen', b + '/begrippen']];
   nav.innerHTML = L.map(([t, h]) => `<a href="${h}" class="${(h === b ? cur === b : cur.startsWith(h)) ? 'on' : ''}">${t}</a>`).join('');
 }
 
@@ -240,10 +335,11 @@ function home() {
   C = null;
   app.innerHTML = `<h1>🎓 Didactiek Oefenplatform</h1><p class="sub">Leer actief, herhaal gespreid, test jezelf. Gebaseerd op de cursus <i>Algemene Didactische Competenties</i>.</p>
   <div class="grid">${window.COURSE_LIST.map(c => `<a class="tile ${c.ready ? '' : 'off'}" href="#/${c.id}"><div class="em">${c.icon}</div><b>${c.title}</b><span class="s">${c.sub}</span><br>${c.ready ? '<span class="pill ok">beschikbaar</span>' : '<span class="pill warn">binnenkort</span>'}</a>`).join('')}</div>
-  <div class="card" style="margin-top:1.2rem"><b>Hoe werkt het?</b><ol><li><b>Leerpad</b>: per hoofdstuk lezen → flashcards → oefenen → cases → hoofdstuktoets.</li><li><b>Fout?</b> Je krijgt altijd uitleg waaróm, en foute vragen komen terug.</li><li><b>Voortgang</b> blijft bewaard in je browser (op dit toestel).</li></ol></div>`;
+  <div class="card" style="margin-top:1.2rem"><b>Hoe werkt het?</b><ol><li><b>Leerpad</b>: per hoofdstuk lezen → flashcards → oefenen → cases → hoofdstuktoets.</li><li><b>Fout?</b> Je krijgt altijd uitleg waaróm, en foute vragen komen terug.</li><li><b>Open vragen</b>: je schrijft zelf een antwoord en krijgt per criterium feedback.</li><li><b>Alles door elkaar</b>: gemengd oefenen over de drie delen, ook met cases.</li><li><b>Voortgang</b> blijft bewaard in je browser (op dit toestel).</li></ol></div>`;
 }
 
 function dash() {
+  if (C.parts) return mixDash();
   const ns = nextStep(), all = C.chapters.map(c => stats(c.n)), overall = Math.round(all.reduce((a, s) => a + s.pct, 0) / all.length);
   const due = Object.values(IDX.card).filter(dueCard).length, wr = wrongIds().length;
   const tq = allQ().length, dq = allQ().filter(q => S.q[q.id]).length;
@@ -255,6 +351,7 @@ function dash() {
    <a class="tile" href="${base()}/kaarten"><div class="em">🃏</div><b>Flashcards</b><span class="s">Gespreide herhaling (Leitner)</span></a>
    <a class="tile" href="${base()}/oefen"><div class="em">✏️</div><b>Oefenen</b><span class="s">Vragen met uitleg bij elke fout</span></a>
    <a class="tile" href="${base()}/cases"><div class="em">🧩</div><b>Cases toepassen</b><span class="s">Lessituaties analyseren</span></a>
+   <a class="tile" href="${base()}/open"><div class="em">✍️</div><b>Open vragen</b><span class="s">Zelf schrijven, met feedback per criterium</span></a>
    <a class="tile" href="${base()}/toets"><div class="em">📝</div><b>Toets / examensimulatie</b><span class="s">Gemengd, met nabespreking</span></a>
    <a class="tile" href="${base()}/oefen/fouten"><div class="em">🔁</div><b>Mijn fouten</b><span class="s">${wr} vragen om opnieuw te doen</span></a>
   </div>
@@ -264,23 +361,40 @@ function dash() {
    <div class="row" style="margin-top:.5rem"><button class="btn sm" id="ex">Exporteer</button><button class="btn sm" id="im">Importeer</button><span class="sp"></span><button class="btn sm" id="rs">Alles wissen</button></div></details>`;
   $('#ex').onclick = () => { $('#bk').value = btoa(unescape(encodeURIComponent(JSON.stringify(S)))); $('#bk').select(); };
   $('#im').onclick = () => { try { const o = JSON.parse(decodeURIComponent(escape(atob($('#bk').value.trim())))); S = o; save(); loadCourse2(); alert('Voortgang geïmporteerd.'); route(); } catch (e) { alert('Ongeldige code.'); } };
-  $('#rs').onclick = () => { if (confirm('Echt alle voortgang wissen?')) { localStorage.removeItem(K); const id = C.id; C = null; loadCourse(id); route(); } };
+  $('#rs').onclick = () => { if (confirm('Echt alle voortgang wissen?')) { localStorage.removeItem(keyOf(C.id)); const id = C.id; C = null; loadCourse(id); route(); } };
 }
-function loadCourse2() { for (const k of ['lessons', 'cards', 'q', 'cases', 'open']) S[k] = S[k] || {}; S.tests = S.tests || []; }
+function loadCourse2() { for (const k of KINDS) S[k] = S[k] || {}; S.tests = S.tests || []; }
+function mixDash() {
+  const due = Object.values(IDX.card).filter(dueCard).length, wr = wrongIds().length, qs = allQ(), m = qs.filter(q => mastered(q.id)).length;
+  const t = (h, em, b, sm) => `<a class="tile" href="${base()}${h}"><div class="em">${em}</div><b>${b}</b><span class="s">${sm}</span></a>`;
+  app.innerHTML = `<h1>🔀 ${C.title}</h1><p class="sub">${C.sub}. Zonder hoofdstuktitel boven de vraag moet je zelf herkennen welk begrip past.</p>
+  <div class="card" style="border-color:var(--pri)"><span class="pill">Aanrader</span><h2 style="margin:.3rem 0">Gemengde sessie</h2><p>Acht vragen, één volledige casus en één open vraag, willekeurig uit de drie delen.</p><a class="btn pri" href="${base()}/oefen/sessie">Start een sessie →</a></div>
+  <div class="stat"><div><b>${m}/${qs.length}</b><span>vragen beheerst</span></div><div><b>${due}</b><span>flashcards te herhalen</span></div><div><b>${Object.keys(S.openS).filter(id => IDX.open[id]).length}/${Object.keys(IDX.open).length}</b><span>open vragen gemaakt</span></div><div><b>${wr}</b><span>vragen om te herstellen</span></div></div>
+  <div class="grid" style="margin-top:1rem">
+  ${t('/oefen/all', '✏️', 'Gemengde vragen', '12 vragen uit alle delen')}
+  ${t('/cases', '🧩', 'Cases', `${Object.keys(IDX.case).length} cases, ook over de delen heen`)}
+  ${t('/open', '✍️', 'Open vragen', 'Zelf schrijven, met feedback per criterium')}
+  ${t('/kaarten', '🃏', 'Flashcards', 'Alle begrippen door elkaar')}
+  ${t('/toets', '📝', 'Examensimulatie', 'Meerkeuze, cases en open vragen')}
+  ${t('/oefen/fouten', '🔁', 'Mijn fouten', `${wr} vragen uit alle delen`)}
+  </div><p class="sub" style="margin-top:1rem">Je voortgang telt ook mee in deel 1, 2 en 3.</p>`;
+}
 
 function pad() {
+  if (C.parts) return mixDash();
   const ns = nextStep(); let h = `${crumbs([['Start', base()], ['Leerpad']])}<h1>🗺️ Leerpad</h1><p class="sub">Volg de stappen per hoofdstuk. Eerst lezen, dan actief ophalen (flashcards & vragen), dan toepassen (cases) en afsluiten met een toets. Je mag overal vrij springen.</p>`;
   C.chapters.forEach(ch => {
-    const s = stats(ch.n), n = ch.n, isNext = k => ns.n === n && ns.k === k;
-    const st = (k, href, t, sm, done) => `<a class="step ${done ? 'done' : ''} ${isNext(k) ? 'next' : ''}" href="${href}"><b>${done ? '✅ ' : ''}${t}</b><small>${sm}</small></a>`;
-    h += `<div class="card chap"><h2><span class="ring" style="--p:${s.pct}"><i>${s.pct}%</i></span><span>${ch.n === 7 ? '' : 'Hoofdstuk ' + n + ': '}${ch.title}</span></h2>
+    const s = stats(ch.n), n = ch.n, isNext = k => ns.n === n && ns.k === k; let nr = 0;
+    const st = (k, href, t, sm, done) => `<a class="step ${done ? 'done' : ''} ${isNext(k) ? 'next' : ''}" href="${href}"><b>${done ? '✅ ' : ''}${++nr} · ${t}</b><small>${sm}</small></a>`;
+    h += `<div class="card chap"><h2><span class="ring" style="--p:${s.pct}"><i>${s.pct}%</i></span><span>${chName(ch)}</span></h2>
     ${ch.goals ? `<ul class="goals">${ch.goals.map(g => `<li>${g}</li>`).join('')}</ul>` : ''}
     <div class="steps">
-    ${(ch.lesson || []).length ? st('les', `${base()}/les/${n}/0`, '1 · Lees', `${ch.lesson.length} onderdelen`, s.les) : ''}
-    ${s.cn ? st('kaarten', `${base()}/kaarten/${n}`, '2 · Flashcards', `${s.ck}/${s.cn} gekend`, s.cf >= .8) : ''}
-    ${s.qn ? st('oefen', `${base()}/oefen/${n}`, '3 · Oefenen', `${s.qm}/${s.qn} beheerst`, s.qf >= .7) : ''}
-    ${s.cases ? st('case', `${base()}/cases#h${n}`, '4 · Cases', `${s.cd}/${s.cases} gedaan`, s.cd >= s.cases) : ''}
-    ${s.qn >= 6 ? st('toets', `${base()}/toets/${n}`, '5 · Hoofdstuktoets', s.best ? `beste: ${s.best}%` : 'nog niet gedaan', s.best >= 70) : ''}
+    ${(ch.lesson || []).length ? st('les', `${base()}/les/${n}/0`, 'Lees', `${ch.lesson.length} ${ch.lesson.length === 1 ? 'onderdeel' : 'onderdelen'}`, s.les) : ''}
+    ${s.cn ? st('kaarten', `${base()}/kaarten/${n}`, 'Flashcards', `${s.ck}/${s.cn} gekend`, s.cf >= .8) : ''}
+    ${s.qn ? st('oefen', `${base()}/oefen/${n}`, 'Oefenen', `${s.qm}/${s.qn} beheerst`, s.qf >= .7) : ''}
+    ${s.cases ? st('case', `${base()}/cases#h${n}`, 'Cases', `${s.cd}/${s.cases} gedaan`, s.cd >= s.cases) : ''}
+    ${s.on ? st('open', `${base()}/open/${n}`, 'Open vragen', `${s.od}/${s.on} gemaakt`, s.od >= s.on) : ''}
+    ${s.qn >= 6 ? st('toets', `${base()}/toets/${n}`, 'Toets', s.best ? `beste: ${s.best}%` : 'nog niet gedaan', s.best >= 70) : ''}
     </div></div>`;
   });
   h += `<div class="card"><h2>🏁 Eindfase</h2><p>Doe een gemengde examensimulatie: door elkaar (interleaved) en zonder hulp, met nabespreking achteraf.</p><a class="btn pri" href="${base()}/toets">Examensimulatie starten</a></div>`;
@@ -289,11 +403,11 @@ function pad() {
 
 /* --- les --- */
 function lesson(n, i) {
-  const ch = IDX.ch[n]; if (!ch) return pad();
+  const ch = IDX.ch[n]; if (!ch || !(ch.lesson || []).length) return pad();
   const L = ch.lesson, s = L[i] || L[0]; i = L.indexOf(s);
   S.lessons[n] = S.lessons[n] || {}; S.lessons[n].pos = i; save();
   const last = i === L.length - 1;
-  app.innerHTML = `${crumbs([['Start', base()], ['Leerpad', base() + '/pad'], ['H' + n + ' · ' + ch.title]])}
+  app.innerHTML = `${crumbs([['Start', base()], ['Leerpad', base() + '/pad'], [pre(ch) + ch.title]])}
   <div class="dots">${L.map((_, j) => `<i class="${j <= i ? 'on' : ''}"></i>`).join('')}</div>
   <div class="card lesson"><span class="pill">${i + 1} / ${L.length}</span><h1 style="margin-top:.4rem">${s.title}</h1>${s.html}
     ${s.check ? `<div class="checkbox"><div class="lbl">🧠 Even checken (ophalen!)</div><div id="ck"></div><div class="row" style="margin-top:.8rem"><button class="btn pri sm" id="ckb" disabled>Controleer</button></div></div>` : ''}</div>
@@ -312,11 +426,11 @@ function cardsLanding() {
   const due = Object.values(IDX.card).filter(dueCard).length;
   app.innerHTML = `${crumbs([['Start', base()], ['Flashcards']])}<h1>🃏 Flashcards</h1><p class="sub">Gespreide herhaling (Leitner): wat je kent, komt later terug; wat je niet kent, snel opnieuw. Probeer het antwoord eerst <b>uit je hoofd</b> te geven voor je omdraait.</p>
   <div class="card"><b>${due}</b> kaarten zijn nu aan de beurt. <div class="row" style="margin-top:.6rem"><a class="btn pri" href="${base()}/kaarten/due">Alle aan de beurt</a><a class="btn" href="${base()}/kaarten/all/alles">Alle kaarten (door elkaar)</a></div></div>
-  <div class="grid">${C.chapters.filter(c => (c.cards || []).length).map(c => { const cs = chCards(c.n), d = cs.filter(dueCard).length; return `<a class="tile" href="${base()}/kaarten/${c.n}"><div class="em">${c.icon || '📘'}</div><b>${c.n === 7 ? '' : 'H' + c.n + ' · '}${c.title}</b><span class="s">${cs.length} kaarten · ${cs.filter(known).length} gekend</span><br><span class="pill ${d ? 'warn' : 'ok'}">${d} aan de beurt</span></a>`; }).join('')}</div>`;
+  <div class="grid">${groups().map(g => { const cs = inG(Object.values(IDX.card), g), d = cs.filter(dueCard).length; return cs.length ? `<a class="tile" href="${base()}/kaarten/${g.sel}"><div class="em">${g.icon}</div><b>${g.title}</b><span class="s">${cs.length} kaarten · ${cs.filter(known).length} gekend</span><br><span class="pill ${d ? 'warn' : 'ok'}">${d} aan de beurt</span></a>` : ''; }).join('')}</div>`;
 }
 function cards(sel, mode) {
-  let pool = Object.values(IDX.card);
-  if (/^\d+$/.test(sel)) pool = pool.filter(c => c.ch === +sel);
+  let pool = Object.values(IDX.card); const G = groupOf(sel);
+  if (G) pool = inG(pool, G);
   const all = mode === 'alles' || sel === 'all';
   let q = shuffle(all ? pool : pool.filter(dueCard)).slice(0, 30).map(c => c.id);
   if (!q.length) { app.innerHTML = `${crumbs([['Start', base()], ['Flashcards', base() + '/kaarten']])}<div class="card"><h1>✅ Alles bijgewerkt</h1><p>Geen kaarten die nu aan de beurt zijn. Kom later terug — gespreid herhalen werkt het best!</p><div class="row"><a class="btn pri" href="${base()}/kaarten/${sel}/alles">Toch alles oefenen</a><a class="btn" href="${base()}/kaarten">Terug</a></div></div>`; return; }
@@ -327,7 +441,7 @@ function cards(sel, mode) {
   function show() {
     if (!q.length) return end();
     const c = IDX.card[q[0]]; flipped = false;
-    app.innerHTML = `${crumbs([['Start', base()], ['Flashcards', base() + '/kaarten'], [/^\d+$/.test(sel) ? 'H' + sel : 'Mix']])}
+    app.innerHTML = `${crumbs([['Start', base()], ['Flashcards', base() + '/kaarten'], [G ? G.short : 'Gemengd']])}
     <div class="row"><div class="bar sp"><i style="width:${Math.round(100 * done / total)}%"></i></div><span class="sub" style="margin:0">${done} / ${total}</span></div>
     <div class="fc" id="fc"><div class="in" id="fci"><div class="face front"><small>${chLabel(c.ch)} · vraag</small><div>${c.f}</div></div><div class="face back"><small>antwoord</small><div>${c.b}</div></div></div></div>
     <div class="grades" id="gr" style="visibility:hidden"><button class="btn" data-g="0">😕 Niet gekend</button><button class="btn" data-g="1">🤔 Twijfel</button><button class="btn pri" data-g="2">😀 Gekend</button></div>
@@ -346,7 +460,7 @@ function cards(sel, mode) {
   }
   function end() {
     document.removeEventListener('keydown', onKey);
-    app.innerHTML = `${crumbs([['Start', base()], ['Flashcards', base() + '/kaarten']])}<div class="card"><h1>🎉 Sessie klaar</h1><div class="stat"><div><b>${tally[2]}</b><span>gekend</span></div><div><b>${tally[1]}</b><span>twijfel</span></div><div><b>${tally[0]}</b><span>niet gekend</span></div></div><p>Tip: doe nu een korte oefenreeks over dezelfde stof — dat is <i>interleaving</i> met een ander oefentype.</p><div class="row"><a class="btn pri" href="${/^\d+$/.test(sel) ? base() + '/oefen/' + sel : base() + '/oefen'}">✏️ Oefenvragen</a><a class="btn" href="${base()}/kaarten">Terug</a></div></div>`;
+    app.innerHTML = `${crumbs([['Start', base()], ['Flashcards', base() + '/kaarten']])}<div class="card"><h1>🎉 Sessie klaar</h1><div class="stat"><div><b>${tally[2]}</b><span>gekend</span></div><div><b>${tally[1]}</b><span>twijfel</span></div><div><b>${tally[0]}</b><span>niet gekend</span></div></div><p>Tip: doe nu een korte oefenreeks over dezelfde stof — dat is <i>interleaving</i> met een ander oefentype.</p><div class="row"><a class="btn pri" href="${base()}/oefen${G ? '/' + sel : ''}">✏️ Oefenvragen</a><a class="btn" href="${base()}/kaarten">Terug</a></div></div>`;
   }
   show();
 }
@@ -355,23 +469,55 @@ function cards(sel, mode) {
 function practiceLanding() {
   const wr = wrongIds().length;
   app.innerHTML = `${crumbs([['Start', base()], ['Oefenen']])}<h1>✏️ Oefenen</h1><p class="sub">Vragen in 4 vormen (meerkeuze, meerdere juist, indelen, ordenen). Na elke vraag krijg je uitleg — ook waarom andere antwoorden niet kloppen. Foute vragen komen in dezelfde sessie nog één keer terug.</p>
-  <div class="grid"><a class="tile" href="${base()}/oefen/all"><div class="em">🔀</div><b>Gemengd (interleaved)</b><span class="s">12 vragen uit alle hoofdstukken</span></a><a class="tile" href="${base()}/oefen/fouten"><div class="em">🔁</div><b>Mijn fouten</b><span class="s">${wr} vragen die je nog niet beheerst</span></a>
-  ${C.chapters.filter(c => chQ(c.n).length).map(c => { const s = stats(c.n); return `<a class="tile" href="${base()}/oefen/${c.n}"><div class="em">${c.icon || '📘'}</div><b>${c.n === 7 ? '' : 'H' + c.n + ' · '}${c.title}</b><span class="s">${s.qm}/${s.qn} beheerst</span><div class="bar" style="margin-top:.4rem"><i style="width:${Math.round(100 * s.qf)}%"></i></div></a>`; }).join('')}</div>`;
+  <div class="grid"><a class="tile" href="${base()}/oefen/all"><div class="em">🔀</div><b>Gemengd (interleaved)</b><span class="s">12 vragen uit alle hoofdstukken</span></a><a class="tile" href="${base()}/oefen/sessie"><div class="em">🎲</div><b>Gemengde sessie</b><span class="s">Vragen + casus + open vraag</span></a><a class="tile" href="${base()}/oefen/fouten"><div class="em">🔁</div><b>Mijn fouten</b><span class="s">${wr} vragen die je nog niet beheerst</span></a>
+  ${groups().map(g => { const qs = inG(allQ(), g), m = qs.filter(q => mastered(q.id)).length; return qs.length ? `<a class="tile" href="${base()}/oefen/${g.sel}"><div class="em">${g.icon}</div><b>${g.title}</b><span class="s">${m}/${qs.length} beheerst</span><div class="bar" style="margin-top:.4rem"><i style="width:${Math.round(100 * m / qs.length)}%"></i></div></a>` : ''; }).join('')}</div>`;
 }
 function practice(sel) {
-  let pool, title, size = 10;
+  let pool, title, size = 10; const G = groupOf(sel);
+  if (sel === 'sessie') return mixedSession();
+  if (!G && sel !== 'fouten' && sel !== 'all') return practiceLanding();
   if (sel === 'fouten') { pool = wrongIds().map(id => IDX.q[id]); title = 'Mijn fouten'; size = 15; if (!pool.length) { app.innerHTML = `${crumbs([['Start', base()], ['Oefenen', base() + '/oefen']])}<div class="card"><h1>🎉 Geen openstaande fouten</h1><p>Alles wat je probeerde, beheers je op dit moment. Doe een gemengde reeks om te blijven ophalen.</p><a class="btn pri" href="${base()}/oefen/all">Gemengd oefenen</a></div>`; return; } }
   else if (sel === 'all') { pool = allQ().filter(q => q.src !== 'les'); title = 'Gemengd oefenen'; size = 12; }
-  else { pool = chQ(+sel); title = `Oefenen: ${IDX.ch[+sel].title}`; }
+  else { pool = inG(allQ(), G); title = `Oefenen: ${G.ch ? G.ch.title : G.title}`; }
   pool = shuffle(pool).sort((a, b) => (mastered(a.id) ? 1 : 0) - (mastered(b.id) ? 1 : 0) + 0 * Math.random());
   const pick = shuffle(pool.slice(0, Math.max(size, 1)));
-  runPractice({ title, items: pick.map(q => ({ q })), requeue: true, showChap: sel === 'all' || sel === 'fouten', crumbs: [['Start', base()], ['Oefenen', base() + '/oefen'], [title]], back: base() + '/oefen' });
+  runPractice({ title, items: pick.map(q => ({ q })), requeue: true, showChap: sel === 'fouten', crumbs: [['Start', base()], ['Oefenen', base() + '/oefen'], [title]], back: base() + '/oefen' });
+}
+
+/* vragen + één volledige casus + één open vraag */
+function mixedSession() {
+  const fresh = (list, seen) => shuffle(list).sort((a, b) => (seen(a) ? 1 : 0) - (seen(b) ? 1 : 0));
+  const own = C.parts ? C.chapters.find(c => c.part === C.id).n : null;
+  const cases = fresh(Object.values(IDX.case), c => S.cases[c.id]);
+  const cs = (own && Math.random() < .5 && cases.find(c => c.ch === own && !S.cases[c.id])) || cases[0];
+  const qs = fresh(allQ().filter(q => !q.src), q => mastered(q.id)).slice(0, 8), op = fresh(Object.values(IDX.open).filter(o => !o.caseId), o => S.openS[o.id])[0];
+  const items = shuffle(qs).map(q => ({ q }));
+  if (cs) items.splice(4, 0, ...cs.qs.map(q => ({ q })), ...(cs.open ? [{ open: cs.open, scenario: cs.scenario }] : []));
+  if (op) items.push({ open: op });
+  runPractice({ title: 'Gemengde sessie', items, requeue: true, crumbs: [['Start', base()], ['Oefenen', base() + '/oefen'], ['Gemengde sessie']], back: base(), onFinish: () => {
+    if (cs) { const l = cs.qs.filter(q => mastered(q.id)).length; S.cases[cs.id] = { done: true, pct: Math.round(100 * l / cs.qs.length), t: Date.now() }; save(); } } });
+}
+
+/* --- open vragen --- */
+function openLanding() {
+  const tile = o => { const r = S.openS[o.id]; return `<a class="step ${r ? 'done' : ''}" href="${base()}/open/${encodeURIComponent(o.id)}"><b>${o.caseId ? '🧩 ' + IDX.case[o.caseId].title : plain(o.prompt).slice(0, 90) + (plain(o.prompt).length > 90 ? '…' : '')}</b><small>${r ? `${Math.round(r.s * 100)}% van de criteria` : 'nog niet gemaakt'}</small></a>`; };
+  app.innerHTML = `${crumbs([['Start', base()], ['Open vragen']])}<h1>✍️ Open vragen</h1><p class="sub">Schrijf je antwoord in volledige zinnen. De site zoekt per criterium naar trefwoorden, toont wat er waarschijnlijk ontbreekt en geeft een voorbeeldantwoord. Voor commentaar op je redenering kopieer je alles met één klik naar een AI-chat.</p>
+  <div class="card row"><a class="btn pri" href="${base()}/open/mix">🎲 Drie willekeurige open vragen</a></div>
+  ${groups().map(g => { const os = inG(Object.values(IDX.open), g); return os.length ? `<h2>${g.icon} ${g.title}</h2>${os.length > 1 ? `<p><a href="${base()}/open/${g.sel}">Oefen deze reeks →</a></p>` : ''}<div class="steps wide">${os.map(tile).join('')}</div>` : ''; }).join('')}`;
+}
+function openPractice(sel) {
+  const G = groupOf(sel), one = IDX.open[sel]; let list;
+  const fresh = l => shuffle(l).sort((a, b) => (S.openS[a.id] ? 1 : 0) - (S.openS[b.id] ? 1 : 0));
+  if (one) list = [one]; else if (G) { list = inG(Object.values(IDX.open), G); const free = list.filter(o => !o.caseId); list = fresh(C.parts || !free.length ? list : free).slice(0, 4); } else list = fresh(Object.values(IDX.open)).slice(0, 3);
+  if (!list.length) return openLanding();
+  runPractice({ title: 'Open vragen', items: list.map(o => ({ open: o, scenario: o.scenario })), showChap: true, crumbs: [['Start', base()], ['Open vragen', base() + '/open'], [G ? G.short : one ? chLabel(one.ch) : 'Gemengd']], back: base() + '/open' });
 }
 
 /* --- cases --- */
 function caseList() {
   app.innerHTML = `${crumbs([['Start', base()], ['Cases']])}<h1>🧩 Cases toepassen</h1><p class="sub">Op het examen draait het om <b>toepassen en onderbouwen</b>, niet om definities reproduceren. Elke casus: herken het begrip in een lessituatie, kies de beste aanpak én verantwoord waarom.</p>` +
-    C.chapters.filter(c => chCases(c.n).length).map(c => `<h2 id="h${c.n}">${c.n === 7 ? '' : 'H' + c.n + ' · '}${c.title}</h2><div class="grid">${chCases(c.n).map(cs => { const d = S.cases[cs.id]; return `<a class="tile" href="${base()}/case/${cs.id}"><div class="em">${cs.icon || '🧩'}</div><b>${cs.title}</b><span class="s">${cs.qs.length} vragen${cs.open ? ' + open vraag' : ''}</span><br>${d && d.done ? `<span class="pill ok">gedaan · ${d.pct}%</span>` : '<span class="pill">nieuw</span>'}</a>`; }).join('')}</div>`).join('');
+    (C.parts ? `<div class="card row"><a class="btn pri" href="${base()}/case/${shuffle(Object.values(IDX.case)).sort((a, b) => (S.cases[a.id] ? 1 : 0) - (S.cases[b.id] ? 1 : 0))[0].id}">🎲 Willekeurige casus</a></div>` : '') +
+    groups().map(g => { const l = inG(Object.values(IDX.case), g); return l.length ? `<h2 id="h${g.sel}">${g.title}</h2><div class="grid">${l.map(cs => { const d = S.cases[cs.id]; return `<a class="tile" href="${base()}/case/${cs.id}"><div class="em">${cs.icon || '🧩'}</div><b>${cs.title}</b><span class="s">${cs.qs.length} vragen${cs.open ? ' + open vraag' : ''}</span><br>${d && d.done ? `<span class="pill ok">gedaan · ${d.pct}%</span>` : '<span class="pill">nieuw</span>'}</a>`; }).join('')}</div>` : ''; }).join('');
   if (location.hash.includes('#h')) { /* anchor */ }
 }
 function caseView(id) {
@@ -382,26 +528,28 @@ function caseView(id) {
 }
 
 /* --- toets --- */
-function testSetup(pre) {
-  const chs = C.chapters.filter(c => chQ(c.n).filter(q => q.src !== 'les').length);
-  const sel = /^\d+$/.test(pre || '') ? [+pre] : chs.map(c => c.n);
+function testSetup(only) {
+  const gs = groups().filter(g => inG(allQ(), g).some(q => q.src !== 'les')), G = groupOf(only || '');
+  const sel = G ? [G.sel] : gs.map(g => g.sel);
   app.innerHTML = `${crumbs([['Start', base()], ['Toets']])}<h1>📝 Toets / examensimulatie</h1><p class="sub">Geen feedback tijdens de toets (net als op het examen). Achteraf krijg je een volledige nabespreking met uitleg per vraag. De vragen komen gemengd (interleaved).</p>
-  <div class="card"><h3>Welke hoofdstukken?</h3>${chs.map(c => `<label class="chk"><input type="checkbox" class="chc" value="${c.n}" ${sel.includes(c.n) ? 'checked' : ''}> ${c.n === 7 ? '' : 'H' + c.n + ' · '}${c.title}</label>`).join('')}
+  <div class="card"><h3>${C.parts ? 'Welke delen?' : 'Welke hoofdstukken?'}</h3>${gs.map(g => `<label class="chk"><input type="checkbox" class="chc" value="${g.sel}" ${sel.includes(g.sel) ? 'checked' : ''}> ${g.title}</label>`).join('')}
   <div class="row" style="margin:.4rem 0"><button class="btn sm" id="sa">Alles</button><button class="btn sm" id="sn">Niets</button></div>
   <h3>Aantal vragen</h3><div class="row">${[10, 20, 30, 40].map(n => `<label class="chk"><input type="radio" name="cnt" value="${n}" ${n === (sel.length === 1 ? 10 : 20) ? 'checked' : ''}> ${n}</label>`).join('')}</div>
-  <h3>Opties</h3><label class="chk"><input type="checkbox" id="oc" checked> Casusvragen opnemen (toepassing)</label><label class="chk"><input type="checkbox" id="ot"> Tijdslimiet (1 minuut per vraag)</label>
+  <h3>Opties</h3><label class="chk"><input type="checkbox" id="oc" checked> Casusvragen opnemen (toepassing)</label><label class="chk"><input type="checkbox" id="oo" ${C.parts ? 'checked' : ''}> Twee open vragen toevoegen</label><label class="chk"><input type="checkbox" id="ot"> Tijdslimiet (1 minuut per vraag, 5 per open vraag)</label>
   <div class="row" style="margin-top:1rem"><button class="btn pri" id="go">Toets starten</button></div></div>
-  ${S.tests.length ? `<h2>Eerdere toetsen</h2><div class="card">${S.tests.slice(-8).reverse().map(t => `<div class="row"><span class="timer">${new Date(t.t).toLocaleDateString('nl-BE')}</span><span class="sp">${t.n} vragen · ${t.scope.length === 1 ? 'H' + t.scope[0] : t.scope.length + ' hoofdstukken'}</span><span class="pill ${t.pct >= 70 ? 'ok' : t.pct >= 50 ? 'warn' : ''}">${t.pct}%</span></div>`).join('')}</div>` : ''}`;
+  ${S.tests.length ? `<h2>Eerdere toetsen</h2><div class="card">${S.tests.slice(-8).reverse().map(t => `<div class="row"><span class="timer">${new Date(t.t).toLocaleDateString('nl-BE')}</span><span class="sp">${t.n} vragen · ${t.lbl || (t.scope.length === 1 ? 'H' + t.scope[0] : t.scope.length + ' hoofdstukken')}</span><span class="pill ${t.pct >= 70 ? 'ok' : t.pct >= 50 ? 'warn' : ''}">${t.pct}%</span></div>`).join('')}</div>` : ''}`;
   $('#sa').onclick = () => $$('.chc').forEach(c => c.checked = true); $('#sn').onclick = () => $$('.chc').forEach(c => c.checked = false);
   $('#go').onclick = () => {
-    const scope = $$('.chc:checked').map(c => +c.value); if (!scope.length) return alert('Kies minstens één hoofdstuk.');
+    const picked = $$('.chc:checked').map(c => groupOf(c.value)), scope = shuffle(picked.flatMap(g => g.chs)); if (!scope.length) return alert('Maak minstens één keuze.');
     const n = +$('input[name=cnt]:checked').value, withCase = $('#oc').checked, timed = $('#ot').checked;
     let pool = allQ().filter(q => scope.includes(q.ch) && q.src !== 'les' && (withCase || q.src !== 'case'));
     if (!pool.length) return alert('Geen vragen beschikbaar voor deze keuze.');
     // gelijkmatig verdelen over hoofdstukken, nieuw/fout eerst
     const by = {}; scope.forEach(s => by[s] = shuffle(pool.filter(q => q.ch === s)).sort((a, b) => (S.q[a.id] ? 1 : 0) - (S.q[b.id] ? 1 : 0)));
     const pick = []; let guard = 0; while (pick.length < n && guard++ < 999) { let any = false; for (const s of scope) { if (by[s].length && pick.length < n) { pick.push(by[s].shift()); any = true; } } if (!any) break; }
-    runTest(shuffle(pick), { scope, minutes: timed ? pick.length : 0 });
+    const ops = $('#oo').checked ? shuffle(Object.values(IDX.open).filter(o => scope.includes(o.ch) && (withCase || !o.caseId))).sort((a, b) => (S.openS[a.id] ? 1 : 0) - (S.openS[b.id] ? 1 : 0)).slice(0, 2) : [];
+    const lbl = picked.length === 1 ? picked[0].short : picked.length === gs.length ? 'alles' : C.parts ? picked.map(g => g.short).join(', ') : picked.length + ' hoofdstukken';
+    runTest(shuffle(pick).concat(ops.map(o => ({ id: o.id, ch: o.ch, type: 'open', o, scenario: o.scenario }))), { scope, lbl, minutes: timed ? pick.length + 5 * ops.length : 0 });
   };
 }
 function runTest(items, opt) {
@@ -427,18 +575,22 @@ function runTest(items, opt) {
   if (opt.minutes) tick = setInterval(() => { left--; updTimer(); if (left <= 0) { clearInterval(tick); finish(); } }, 1000);
   function finish() {
     clearInterval(tick); tick = null;
-    const res = items.map((q, i) => ({ q, a: ans[i], g: grade(q, ans[i]) })); res.forEach(r => rec(r.q.id, r.g.ok));
-    const pts = res.reduce((s, r) => s + r.g.score, 0), pct = Math.round(100 * pts / total);
+    const opens = items.map((q, i) => ({ q, a: ans[i] || '' })).filter(r => r.q.type === 'open');
+    const res = items.map((q, i) => ({ q, a: ans[i], g: grade(q, ans[i]) })).filter(r => r.q.type !== 'open');
+    const nq = res.length; res.forEach(r => rec(r.q.id, r.g.ok));
+    const pts = res.reduce((s, r) => s + r.g.score, 0), pct = Math.round(100 * pts / nq);
     const per = {}; res.forEach(r => { const p = per[r.q.ch] = per[r.q.ch] || { s: 0, n: 0 }; p.s += r.g.score; p.n++; });
-    S.tests.push({ t: Date.now(), n: total, pct, scope: opt.scope, per }); save();
+    S.tests.push({ t: Date.now(), n: total, pct, scope: opt.scope, lbl: opt.lbl, per }); opens.forEach(r => { if (r.a.trim()) S.open[openKey(r.q.o)] = r.a; }); save();
+    const gper = groups().map(g => ({ g, s: 0, n: 0 })); Object.entries(per).forEach(([c, p]) => { const x = gper.find(x => x.g.chs.includes(+c)); x.s += p.s; x.n += p.n; }); const rows = gper.filter(x => x.n);
     const msg = pct >= 85 ? '🏆 Uitstekend! Je beheerst dit goed.' : pct >= 70 ? '🎉 Goed gedaan. Bekijk de foute vragen nog even.' : pct >= 50 ? '👍 Voldoende, maar er is nog winst: herhaal de zwakste hoofdstukken.' : '💪 Nog niet op niveau — dat is net waarvoor je oefent. Werk de foute vragen na.';
-    const weak = Object.entries(per).sort((a, b) => a[1].s / a[1].n - b[1].s / b[1].n);
+    const weak = rows.slice().sort((a, b) => a.s / a.n - b.s / b.n)[0];
     app.innerHTML = `${crumbs([['Start', base()], ['Toets', base() + '/toets'], ['Resultaat']])}<h1>Resultaat</h1>
-    <div class="card"><div class="big">${pct}%</div><p>${pts.toFixed(1).replace('.0', '')} van ${total} punten (deelpunten voor gedeeltelijk juiste vragen)</p><p>${msg}</p>
-    <h3>Per hoofdstuk</h3>${Object.entries(per).map(([c, p]) => `<div class="row"><span style="width:55%">${IDX.ch[c].n === 7 ? 'Integratie' : 'H' + c + ' · ' + IDX.ch[c].title}</span><div class="bar sp ${p.s / p.n >= .7 ? 'ok' : ''}"><i style="width:${Math.round(100 * p.s / p.n)}%"></i></div><b>${Math.round(100 * p.s / p.n)}%</b></div>`).join('')}
-    ${weak.length > 1 && weak[0][1].s / weak[0][1].n < .7 ? `<p style="margin-top:.8rem">👉 Meeste winst: <b>${IDX.ch[weak[0][0]].title}</b>. <a href="${base()}/les/${weak[0][0]}/0">Herlezen</a> of <a href="${base()}/oefen/${weak[0][0]}">oefenen</a>.</p>` : ''}
+    <div class="card"><div class="big">${pct}%</div><p>${pts.toFixed(1).replace('.0', '')} van ${nq} punten (deelpunten voor gedeeltelijk juiste vragen)</p>${opens.length ? '<p>✍️ De open vragen tellen niet mee in dit percentage. Kijk ze onderaan zelf na.</p>' : ''}<p>${msg}</p>
+    <h3>${C.parts ? 'Per deel' : 'Per hoofdstuk'}</h3>${rows.map(p => `<div class="row"><span style="width:55%">${p.g.title}</span><div class="bar sp ${p.s / p.n >= .7 ? 'ok' : ''}"><i style="width:${Math.round(100 * p.s / p.n)}%"></i></div><b>${Math.round(100 * p.s / p.n)}%</b></div>`).join('')}
+    ${rows.length > 1 && weak.s / weak.n < .7 ? `<p style="margin-top:.8rem">👉 Meeste winst: <b>${weak.g.title}</b>. ${weak.g.ch && (weak.g.ch.lesson || []).length ? `<a href="${base()}/les/${weak.g.sel}/0">Herlezen</a> of ` : ''}<a href="${base()}/oefen/${weak.g.sel}">Oefenen</a>.</p>` : ''}
     <div class="row"><a class="btn pri" href="${base()}/oefen/fouten">🔁 Foute vragen oefenen</a><a class="btn" href="${base()}/toets">Nieuwe toets</a></div></div>
-    <h2>Nabespreking</h2>` + res.map((r, i) => `<div class="card"><span class="pill ${r.g.ok ? 'ok' : 'warn'}">Vraag ${i + 1} · ${IDX.ch[r.q.ch].title}</span>${r.q.scenario ? `<div class="scen" style="margin-top:.6rem">${r.q.scenario}</div>` : ''}<div id="rv${i}" style="margin-top:.6rem"></div></div>`).join('');
+    <h2>Nabespreking</h2>` + res.map((r, i) => `<div class="card"><span class="pill ${r.g.ok ? 'ok' : 'warn'}">Vraag ${i + 1} · ${pre(IDX.ch[r.q.ch])}${IDX.ch[r.q.ch].title}</span>${r.q.scenario ? `<div class="scen" style="margin-top:.6rem">${r.q.scenario}</div>` : ''}<div id="rv${i}" style="margin-top:.6rem"></div></div>`).join('') + opens.map((r, i) => `<div class="card"><span class="pill warn">Open vraag · ${chLabel(r.q.ch)}</span>${r.q.scenario ? `<div class="scen" style="margin-top:.6rem">${r.q.scenario}</div>` : ''}<div class="qtext" style="margin-top:.6rem">${r.q.o.prompt}</div><div class="scen" style="white-space:pre-wrap">${esc(r.a) || '<i>Geen antwoord</i>'}</div><div id="ro${i}"></div></div>`).join('');
+    opens.forEach((r, i) => reviewOpen($('#ro' + i), r.q.o, r.a, sc => { if (r.a.trim()) saveOpen(r.q.o, sc); }));
     res.forEach((r, i) => renderQ($('#rv' + i), r.q, { ans: r.a, locked: true }));
     window.scrollTo(0, 0);
   }
@@ -448,7 +600,7 @@ function runTest(items, opt) {
 /* --- fouten / begrippen --- */
 function glossary() {
   app.innerHTML = `${crumbs([['Start', base()], ['Begrippen']])}<h1>📚 Begrippenlijst</h1><p class="sub">Alle flashcards in één overzicht. Zoek of blader per hoofdstuk. (Tip: dek het antwoord af en test jezelf!)</p><input type="search" id="s" placeholder="Zoek een begrip…"><div id="gl"></div>`;
-  const draw = f => { f = f.toLowerCase(); $('#gl').innerHTML = C.chapters.map(c => { const cs = chCards(c.n).filter(x => !f || (x.f + ' ' + x.b).toLowerCase().includes(f)); return cs.length ? `<h2>${c.n === 7 ? '' : 'H' + c.n + ' · '}${c.title}</h2><dl class="gl">${cs.map(x => `<dt>${x.f}</dt><dd>${x.b}</dd>`).join('')}</dl>` : ''; }).join('') || '<p>Niets gevonden.</p>'; };
+  const draw = f => { f = f.toLowerCase(); $('#gl').innerHTML = C.chapters.map(c => { const cs = chCards(c.n).filter(x => !f || (x.f + ' ' + x.b).toLowerCase().includes(f)); return cs.length ? `<h2>${pre(c)}${c.title}</h2><dl class="gl">${cs.map(x => `<dt>${x.f}</dt><dd>${x.b}</dd>`).join('')}</dl>` : ''; }).join('') || '<p>Niets gevonden.</p>'; };
   $('#s').oninput = e => draw(e.target.value); draw('');
 }
 
@@ -464,6 +616,7 @@ function route() {
     case 'les': lesson(+a, +b || 0); break;
     case 'kaarten': a ? cards(a, b) : cardsLanding(); break;
     case 'oefen': a ? practice(a) : practiceLanding(); break;
+    case 'open': a ? openPractice(a) : openLanding(); break;
     case 'cases': caseList(); break;
     case 'case': caseView(a); break;
     case 'toets': testSetup(a); break;

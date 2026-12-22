@@ -5,10 +5,16 @@ Interactief oefenplatform (leerpad, flashcards met gespreide herhaling, oefenvra
 - Statische site (geen build, geen server). Voortgang wordt lokaal in de browser bewaard.
 - Gsm-vriendelijk, installeerbaar via "Toevoegen aan startscherm".
 
-## Een volgend deel toevoegen
-1. Maak `courses/deel2/ch1.js`, … (zelfde structuur als `courses/deel1/`; zie `ch1.js` als voorbeeld).
-2. Zet in `courses/manifest.js` `ready:true` voor `deel2` en voeg `window.COURSES.deel2={id:'deel2',ready:true,title:'…',sub:'…',chapters:[]}` toe.
-3. Voeg de `<script>`-tags toe in `index.html`.
+- Drie delen plus **Alles door elkaar** (`#/mix`): gemengde vragen, cases, open vragen, flashcards en examensimulatie. Voortgang wordt gedeeld met de delen.
+
+## Structuur
+- `courses/manifest.js`: lijst van cursussen. Een cursus met `parts` is virtueel en bundelt andere cursussen.
+- `courses/<deel>/chN.js`: lessen, kaarten, vragen, cases en open vragen per hoofdstuk. `integ:true` = integratieblok zonder hoofdstuknummer.
+- `courses/mix/ch1.js`: eigen vragen en cases over de drie delen heen.
+- `assets/app.js`: de motor. Nieuwe bestanden voeg je toe als `<script>` in `index.html`.
+
+## Open vragen
+Elk criterium is `{t, k, tip}`: tekst, trefwoorden (`a|b && c|d` = minstens een uit elke groep) en een hint. De site stelt op basis van die trefwoorden vinkjes voor; ze beoordeelt de redenering niet. De knop "Kopieer voor AI" maakt een verbeteropdracht om in een AI-chat te plakken. De site verstuurt zelf niets.
 
 ## Licentie
-Inhoud gebaseerd op *Algemene Didactische Competenties – Deel 1: Bewust leren* (Griet Bogaert, Rina Dauwens, Thomas Vliebergh, Howest), CC BY-NC-SA 4.0. Dit materiaal is bewerkt voor zelfstudie en valt onder dezelfde licentie (CC BY-NC-SA 4.0). Onofficieel; controleer bij twijfel de originele cursus.
+Inhoud gebaseerd op *Algemene Didactische Competenties*, deel 1, 2 en 3 (Griet Bogaert, Rina Dauwens, Thomas Vliebergh, Howest), CC BY-NC-SA 4.0. Dit materiaal is bewerkt voor zelfstudie en valt onder dezelfde licentie (CC BY-NC-SA 4.0). Onofficieel; controleer bij twijfel de originele cursus.

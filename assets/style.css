@@ -188,3 +188,15 @@ input[type=checkbox],input[type=radio]{width:22px;height:22px;flex:none}
 }
 @media (max-width:380px){.grid{grid-template-columns:1fr}}
 @supports (padding:max(0px)){main{padding-bottom:max(5rem,env(safe-area-inset-bottom))}}
+
+/* ===== open vragen ===== */
+.crit{border:1.5px solid var(--line);border-radius:12px;padding:.6rem .8rem;cursor:pointer}
+.crit.on{border-color:var(--ok);background:var(--ok-l)}
+.crit input{margin-top:.1rem}
+.crit .tip{display:block;color:var(--mute);font-size:.92rem}
+.crit.on .tip{display:none}
+details.model>summary{cursor:pointer}
+details.model .ref{font-size:.85rem;color:var(--mute)}
+.steps.wide{grid-template-columns:repeat(auto-fill,minmax(230px,1fr))}
+[hidden]{display:none!important}
+@media (max-width:640px){.steps.wide{grid-template-columns:1fr}}
