@@ -245,23 +245,73 @@ async function copyText(t) {
   const ta = document.createElement('textarea'); ta.value = t; ta.style.cssText = 'position:fixed;top:0;opacity:0'; document.body.appendChild(ta); ta.select();
   let ok = false; try { ok = document.execCommand('copy'); } catch (e) { } ta.remove(); return ok;
 }
+/* Automatisch verbeteren via een Supabase-functie. De API-sleutel staat daar, nooit in deze site. */
+const AI_URL = 'https://ooqzkwjaspwqgmfjpgmc.supabase.co/functions/v1/verbeter', AI_CODE = 'didactiek:aicode', aiCache = new Map();
+const AI_ERR = { code: 'De toegangscode klopt niet.', daglimiet: 'De daglimiet is bereikt. Morgen kan het opnieuw.', niet_ingesteld: 'Automatisch verbeteren is nog niet ingesteld.', sleutel: 'De API-sleutel werkt niet. Kijk na of die nog geldig is.', api: 'De AI-dienst gaf een fout. Kijk na of er nog krediet op het API-account staat.', druk: 'Het is even druk. Probeer over een minuut opnieuw.', te_lang: 'Je antwoord is te lang om te verbeteren.', ongeldig: 'Je antwoord kon niet verstuurd worden. Misschien is het te lang (maximaal 6000 tekens).' };
+const aiCode = v => { try { if (v === undefined) return localStorage.getItem(AI_CODE) || ''; v ? localStorage.setItem(AI_CODE, v) : localStorage.removeItem(AI_CODE); } catch (e) { } return v || ''; };
+async function askAI(o, text, code) {
+  const key = openKey(o) + '\n' + text; if (aiCache.has(key)) return aiCache.get(key);
+  let r, d; const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 140000);
+  try {
+    r = await fetch(AI_URL, { method: 'POST', signal: ctl.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, casus: o.scenario ? plain(o.scenario) : '', vraag: plain(o.prompt), criteria: o.criteria.map(c => plain(critObj(c).t)), voorbeeld: plain(o.model), antwoord: text }) });
+    d = await r.json();
+  } catch (e) { throw { msg: 'Geen verbinding met de verbeteraar. Controleer je internet en probeer opnieuw.' }; } finally { clearTimeout(tm); }
+  if (!r.ok) throw { code: d.fout, msg: AI_ERR[d.fout] || 'Het verbeteren lukte niet. Probeer het nog eens.' };
+  aiCache.set(key, d); return d;
+}
+
 /* Tekent de nakijk-uitslag. onScore(score 0..1) bij elke wijziging. */
 function reviewOpen(host, o, text, onScore) {
   const res = autoCheck(o, text), empty = !text.trim(), short = isGap(text), id = 'c' + o.id;
   const upd = () => {
-    const n = $$('input[data-c]', host).filter(c => c.checked).length, sc = n / res.length;
+    const n = $$('input[data-c]', host).filter(c => c.checked).length, half = $$('.crit.half', host).length, sc = (n + half / 2) / res.length;
     const b = $('.oscore', host); b.className = 'fb oscore ' + (sc >= .8 ? 'ok' : sc >= .4 ? 'part' : 'bad');
-    $('.h', b).textContent = `${n} van ${res.length} criteria`;
+    $('.h', b).textContent = `${n} van ${res.length} criteria${half ? `, ${half} deels` : ''}`;
     $$('.crit', host).forEach(l => l.classList.toggle('on', $('input', l).checked));
     onScore(sc);
   };
-  host.innerHTML = `<div class="fb oscore"><div class="h"></div><p>${empty ? 'Je schreef nog niets. Probeer het eerst zelf: ophalen werkt beter dan lezen.' : short ? 'Je antwoord is erg kort. Schrijf volledige zinnen, dan kan ik meer herkennen.' : 'Dit is een voorstel op basis van trefwoorden. De site begrijpt je tekst niet echt: ze ziet niet of je redenering klopt. <b>Pas de vinkjes aan</b> waar dat nodig is.'}</p></div>
-    ${res.map((c, i) => `<label class="crit"><input type="checkbox" data-c="${i}" id="${id}-${i}" ${c.hit ? 'checked' : ''}><span><b>${c.t}</b>${c.tip ? `<span class="tip">💡 ${c.tip}</span>` : ''}</span></label>`).join('')}
+  host.innerHTML = `<div class="fb oscore"><div class="h"></div><p data-sum>${empty ? 'Je schreef nog niets. Probeer het eerst zelf: ophalen werkt beter dan lezen.' : short ? 'Je antwoord is erg kort. Schrijf volledige zinnen, dan kan ik meer herkennen.' : 'Dit is een voorstel op basis van trefwoorden. De site begrijpt je tekst niet echt: ze ziet niet of je redenering klopt. <b>Pas de vinkjes aan</b> waar dat nodig is.'}</p></div>
+    ${res.map((c, i) => `<label class="crit" for="${id}-${i}"><input type="checkbox" data-c="${i}" id="${id}-${i}" ${c.hit ? 'checked' : ''}><span><b>${c.t}</b>${c.tip ? `<span class="tip">💡 ${c.tip}</span>` : ''}<span class="aifb" hidden></span></span></label>`).join('')}
+    <div data-extra></div>
     <details class="model" ${empty ? '' : 'open'}><summary><b>Voorbeeldantwoord</b></summary><p>${o.model}</p>${o.ref ? `<p class="ref">📖 Zie cursus ${o.ref}</p>` : ''}</details>
-    <div class="box key"><span class="t">Grondiger laten verbeteren</span><p>Kopieer vraag, criteria en je antwoord en plak alles in een AI-chat. Je krijgt dan commentaar op je redenering. Controleer die altijd met de cursus.</p>
-    <div class="row"><button type="button" class="btn sm" data-ai>📋 Kopieer voor AI</button><a class="btn sm" href="https://claude.ai/new" target="_blank" rel="noopener">Open Claude</a><a class="btn sm" href="https://chatgpt.com/" target="_blank" rel="noopener">Open ChatGPT</a></div></div>`;
-  $$('input[data-c]', host).forEach(c => c.onchange = upd);
-  $('[data-ai]', host).onclick = async e => { const b = e.currentTarget; b.textContent = await copyText(aiPrompt(o, text)) ? '✅ Gekopieerd, plak in de chat' : '⚠️ Kopiëren lukte niet'; };
+    <div class="box key" data-aibox><span class="t">Verbeteren met AI</span>
+    ${empty ? '<p>Schrijf eerst een antwoord. Daarna kan AI je redenering verbeteren.</p>' : `<p>AI leest je redenering en geeft per criterium uitleg. AI kan zich vergissen: controleer bij twijfel de cursus. Je antwoord gaat naar Anthropic, dus schrijf er geen echte namen van leerlingen in.</p>
+    <form data-codef hidden><label for="${id}-code"><b>Toegangscode</b> (één keer ingeven op dit toestel)</label><input class="codein" id="${id}-code" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"></form>
+    <p data-aimsg role="status" aria-live="polite" hidden></p>
+    <div class="row"><button type="button" class="btn pri" data-run>🤖 Verbeter met AI</button></div>
+    <details class="alt"><summary>Liever zelf in een AI-chat plakken?</summary><div class="row"><button type="button" class="btn sm" data-ai>📋 Kopieer voor AI</button><a class="btn sm" href="https://claude.ai/new" target="_blank" rel="noopener">Open Claude</a><a class="btn sm" href="https://chatgpt.com/" target="_blank" rel="noopener">Open ChatGPT</a></div></details>`}</div>`;
+  $$('input[data-c]', host).forEach(c => c.onchange = () => { c.closest('.crit').classList.remove('half'); upd(); });
+  if (!empty) {
+    const box = $('[data-aibox]', host), run = $('[data-run]', box), form = $('[data-codef]', box), inp = $('input', form), msg = $('[data-aimsg]', box);
+    const say = t => { msg.hidden = !t; msg.textContent = t; };
+    const askCode = () => { form.hidden = false; inp.focus(); };
+    const show = d => {
+      $$('.crit', host).forEach((l, i) => {
+        const c = d.criteria[i], f = $('.aifb', l), tip = $('.tip', l); if (tip) tip.hidden = true;
+        $('input', l).checked = c.oordeel === 'voldaan'; l.classList.toggle('half', c.oordeel === 'deels');
+        f.hidden = false; f.innerHTML = `<b>${{ voldaan: '✅ Voldaan', deels: '🟡 Deels', niet: '❌ Nog niet' }[c.oordeel]}.</b> ${esc(c.uitleg)}${c.citaat ? `<q>${esc(c.citaat)}</q>` : ''}`;
+      });
+      $('[data-sum]', host).innerHTML = `<b>Verbeterd door AI.</b> ${esc(d.sterk)}`;
+      $('[data-extra]', host).innerHTML = (d.fouten.length ? `<div class="box warn"><span class="t">Dit klopt niet</span><ul>${d.fouten.map(x => `<li><b>${esc(x.fout)}</b><br>${esc(x.juist)}</li>`).join('')}</ul></div>` : '') + `<div class="box exam"><span class="t">Volgende stap</span><p>${esc(d.volgende)}</p></div>`;
+      upd(); run.hidden = true; form.hidden = true; say('✅ Verbeterd. Pas je antwoord aan en kijk opnieuw na om verder te oefenen.');
+      $('.oscore', host).scrollIntoView({ behavior: 'smooth', block: 'center' });
+    };
+    const go = async () => {
+      const code = form.hidden ? aiCode() : inp.value.trim();
+      if (!code) { askCode(); return say('Geef de toegangscode in die je kreeg.'); }
+      run.disabled = true; run.textContent = '⏳ Bezig met verbeteren…'; say('Dit duurt meestal minder dan een minuut.');
+      try {
+        const d = await askAI(o, text, code); aiCode(code);
+        if (box.isConnected) show(d);
+      } catch (e) {
+        if (e.code === 'code') aiCode('');
+        if (box.isConnected) { say('⚠️ ' + (e.msg || 'Het verbeteren lukte niet. Probeer het nog eens.')); if (e.code === 'code') askCode(); }
+      }
+      run.disabled = false; run.textContent = '🤖 Verbeter met AI';
+    };
+    run.onclick = go; form.onsubmit = e => { e.preventDefault(); if (!run.disabled) go(); };
+    $('[data-ai]', host).onclick = async e => { const b = e.currentTarget; b.textContent = await copyText(aiPrompt(o, text)) ? '✅ Gekopieerd, plak in de chat' : '⚠️ Kopiëren lukte niet'; };
+  }
   upd();
 }
 function saveOpen(o, score) { S.openS[o.id] = { s: score, t: Date.now() }; save(); }
